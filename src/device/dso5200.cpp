@@ -97,10 +97,15 @@ constexpr double fast2Rate(uint16_t slow) { return 100e6 / (2.0 * (0x10000 - slo
 // La entrada {3, 0xFFFF} declaraba 33,33 MS/s pero muestreaba a 125: a 20 y 50 µs/div todos los
 // tiempos salían 3,75 veces más largos (100 kHz se medía como 26,67 kHz). Por eso cada entrada
 // lleva ahora su muestreo medido, en vez de calcularlo, y se añadieron 100, 50 y 25 MS/s.
+// Como con fast=2 cualquier `slow` sigue la fórmula, se añadieron también 16,67, 10, 5 y 2 MS/s
+// (ventanas de 0,61; 1,02; 2,05 y 5,12 ms) para que cada base de tiempo 1-2-5 de la GUI tenga una
+// ventana que llene la pantalla (ver doSetRecordTime). Ordenada de la ventana más corta a la más larga.
 constexpr TimebaseEntry kSlowTimebaseTable[] = {
     {3, 0xFFFF, 125e6},             {1, 0xFFFF, 100e6},             {0, 0xFFFF, 50e6},
-    {2, 0xFFFF, fast2Rate(0xFFFF)}, {2, 0xFFFD, fast2Rate(0xFFFD)}, {2, 0xFFF8, fast2Rate(0xFFF8)},
-    {2, 0xFFE9, fast2Rate(0xFFE9)}, {2, 0xFFCF, fast2Rate(0xFFCF)}, {2, 0xFF9D, fast2Rate(0xFF9D)},
+    {2, 0xFFFF, fast2Rate(0xFFFF)}, {2, 0xFFFE, fast2Rate(0xFFFE)}, {2, 0xFFFD, fast2Rate(0xFFFD)},
+    {2, 0xFFFC, fast2Rate(0xFFFC)}, {2, 0xFFF8, fast2Rate(0xFFF8)}, {2, 0xFFF7, fast2Rate(0xFFF7)},
+    {2, 0xFFE9, fast2Rate(0xFFE9)}, {2, 0xFFE8, fast2Rate(0xFFE8)},
+    {2, 0xFFCF, fast2Rate(0xFFCF)}, {2, 0xFF9D, fast2Rate(0xFF9D)},
     {2, 0xFF08, fast2Rate(0xFF08)}, {2, 0xFE0E, fast2Rate(0xFE0E)}, {2, 0xFC1A, fast2Rate(0xFC1A)},
     {2, 0xF63E, fast2Rate(0xF63E)}, {2, 0xEC7A, fast2Rate(0xEC7A)}, {2, 0xD8F2, fast2Rate(0xD8F2)},
 };
@@ -407,14 +412,15 @@ bool Dso5200Control::applyTimebaseTableEntry(unsigned index, double *windowOut) 
 bool Dso5200Control::doSetRecordTime(double duration) {
     if (duration <= 0.0) return false;
 
-    unsigned bestIndex = 0;
-    double bestError = 1e300;
+    // La ventana más corta que cubra la pantalla pedida (con un 1 % de tolerancia). Antes se
+    // elegía la más cercana en escala logarítmica, que podía ser más corta que la pantalla: a
+    // 50 µs/div la traza se cortaba (30-nov-2026). Si ninguna alcanza, la más larga.
+    unsigned bestIndex = kSlowTimebaseTableSize - 1;
     for (unsigned i = 0; i < kSlowTimebaseTableSize; ++i) {
         const double window = (double)kRecordLengthSingle / kSlowTimebaseTable[i].samplerate;
-        const double error = std::abs(std::log(window / duration));
-        if (error < bestError) {
-            bestError = error;
+        if (window >= duration * 0.99) {
             bestIndex = i;
+            break;
         }
     }
 

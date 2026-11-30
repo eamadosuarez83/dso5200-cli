@@ -124,7 +124,7 @@ Solo un programa puede usar el USB del DSO: **cerrar la GUI** antes de usar la C
    > coupling 1 dc
    > volts 1 1
    > trigger 1.5
-   > timebase 300us        # entrada 0 (ventanas: 300us→0, 800us→1, 1800us→2, 5ms→3)
+   > timebase 80us         # se elige la ventana más corta que cubra lo pedido (ver §6.2)
    > start
    ```
    Confirmar en stderr que la entrada elegida es la esperada
@@ -191,6 +191,12 @@ aparato muestrea a **250 MS/s**; el núcleo declaraba 200 MS/s (factor 0,8).
   `fast=2` de antes, que ya eran correctas.
 - Con un canal, la entrada más rápida se sirve en el modo rápido a 250 MS/s (20 480 muestras,
   misma ventana de 81,92 µs). El modo rápido con otros divisores no se usa (sin verificar).
+- Segundo commit: como con `fast=2` cualquier `slow` sigue la fórmula, se añadieron 16,67, 10, 5 y
+  2 MS/s (`slow` 0xFFFE, 0xFFFC, 0xFFF7, 0xFFE8; ventanas de 0,61; 1,02; 2,05 y 5,12 ms).
+  `doSetRecordTime` elige ahora la ventana más corta que cubre la pantalla pedida (1 % de
+  tolerancia), en vez de la más cercana en escala logarítmica, que podía quedar más corta: a 50,
+  100, 200 y 500 µs/div la traza llenaba solo el 82, 82, 92 y 98 % de la pantalla. Ahora cada
+  base de tiempo 1-2-5 de la GUI recibe una ventana del 102 %.
 
 ### 6.3 Verificación después de la corrección (frecuencia medida por la CLI)
 
@@ -204,6 +210,12 @@ aparato muestrea a **250 MS/s**; el núcleo declaraba 200 MS/s (factor 0,8).
 | 1800us | 5,556 MS/s | 100 011 Hz | 25 002,7 Hz |
 | 5ms | 2,083 MS/s | 100 003 Hz | 25 001,6 Hz |
 | 80us, un canal | 250 MS/s | 100 002 Hz | (250 kHz: 250 005 Hz) |
+
+Las entradas nuevas del segundo commit (100 kHz; 10 kHz para las lentas): 600us → 16,667 MS/s,
+100 009 Hz; 1ms → 10 MS/s, 100 009 Hz; 2ms → 5 MS/s, 100 009 Hz; 5ms → 2 MS/s, 100 000 Hz;
+10ms → 1 MS/s, 10 001 Hz; 20ms → 0,5 MS/s, 10 001 Hz; 50ms → 0,2008 MS/s, 10 001 Hz.
+En la GUI recompilada, 100 kHz se mide como 100,0 kHz a 20 y 50 µs/div y la traza llena la
+pantalla (20 y 50 ciclos).
 
 Todas dentro de ±0,011 % (el +0,005 % común es el cristal del ESP32). El flanco de disparo cae a
 1–6 muestras (16–40 ns) del centro del registro en todas las velocidades nuevas, con uno y con dos
