@@ -368,6 +368,16 @@ número de ciclos capturados ahora escala proporcionalmente con la ventana
 pedida (1, 2, 2, 2, 6, 12, 35, 74, 106, 304, 1002+ ciclos de 246 us a
 819 ms) — exactamente lo esperado para una señal de 1 kHz.
 
+> **Corrección posterior (verificada en hardware el 30-nov-2026):** la entrada
+> más rápida, `{3, 0xFFFF}`, no daba 33,33 MS/s sino **125 MS/s**. El registro
+> `fast` es un selector (3 → 125 MS/s, 1 → 100 MS/s, 0 → 50 MS/s, y solo
+> `fast=2` usa `slow`), así que a 20 y 50 µs/div los tiempos salían 3,75 veces
+> más largos. La prueba de 1 kHz no podía verlo: en esa ventana no cabe ni un
+> ciclo. Ahora la tabla empieza en 125/100/50/25 MS/s, cada entrada lleva su
+> muestreo medido, y el modo de un canal declara 250 MS/s. Medido con
+> cuadradas exactas de 25, 100 y 250 kHz de un generador ESP32: ver
+> `docs/muestreo/README.md`.
+
 ## CH2 lee cero plano en 4V/div y 40V/div — resuelto (esos pasos no existían)
 
 > **Cerrado:** "4V" y "40V" no eran pasos reales del aparato; se corrigió en

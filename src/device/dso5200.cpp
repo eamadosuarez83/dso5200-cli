@@ -45,10 +45,14 @@ namespace {
 struct TimebaseEntry {
     uint8_t fast;
     uint16_t slow;
+    double samplerate;  // muestreo REAL medido (ver el comentario de kSlowTimebaseTable)
 };
 
+// Muestreo de las entradas con fast=2: reloj de 100 MHz entre el divisor 2*(0x10000-slow)+2.
+constexpr double fast2Rate(uint16_t slow) { return 100e6 / (2.0 * (0x10000 - slow) + 2.0); }
+
 // Register values for CSETTRIGGERORSAMPLERATE (BulkSetSamplerate5200, opcode 0x0c) covering the
-// DSO-5200's ~246us..1.6s timebase steps, small-buffer (10240-sample) variant. This replaces a
+// DSO-5200's ~82us..1.6s timebase steps, small-buffer (10240-sample) variant. This replaces a
 // continuously-computed divider that was found (empirically, against real hardware) to have NO
 // effect on the actual captured window: requesting duration=100us and duration=40ms produced
 // byte-for-byte identical raw samples. These exact values were cross-checked against two
@@ -82,9 +86,23 @@ struct TimebaseEntry {
 // it completely: capture duration now scales properly with the requested window (a 1 kHz signal
 // produces roughly window_ms cycles per capture, verified from ~0.25ms up to 1.6s), confirmed
 // against both the external generator and CAL.
+//
+// Tercer fallo, MEDIDO el 30-nov-2026 con el generador ESP32 (cuadradas exactas de 25, 100 y
+// 250 kHz, dispersión 0,00 %; ver docs/muestreo/README.md): el registro `fast` NO entra en la
+// fórmula del divisor. Es un selector:
+//   fast=3 -> 125 MS/s fijos (el máximo con dos canales; 250 MS/s en el modo de un canal)
+//   fast=1 -> 100 MS/s fijos
+//   fast=0 ->  50 MS/s fijos
+//   fast=2 -> 100 MHz / (2*(0x10000-slow)+2), la única que usa `slow`
+// La entrada {3, 0xFFFF} declaraba 33,33 MS/s pero muestreaba a 125: a 20 y 50 µs/div todos los
+// tiempos salían 3,75 veces más largos (100 kHz se medía como 26,67 kHz). Por eso cada entrada
+// lleva ahora su muestreo medido, en vez de calcularlo, y se añadieron 100, 50 y 25 MS/s.
 constexpr TimebaseEntry kSlowTimebaseTable[] = {
-    {3, 0xFFFF}, {2, 0xFFFD}, {2, 0xFFF8}, {2, 0xFFE9}, {2, 0xFFCF}, {2, 0xFF9D},
-    {2, 0xFF08}, {2, 0xFE0E}, {2, 0xFC1A}, {2, 0xF63E}, {2, 0xEC7A}, {2, 0xD8F2},
+    {3, 0xFFFF, 125e6},             {1, 0xFFFF, 100e6},             {0, 0xFFFF, 50e6},
+    {2, 0xFFFF, fast2Rate(0xFFFF)}, {2, 0xFFFD, fast2Rate(0xFFFD)}, {2, 0xFFF8, fast2Rate(0xFFF8)},
+    {2, 0xFFE9, fast2Rate(0xFFE9)}, {2, 0xFFCF, fast2Rate(0xFFCF)}, {2, 0xFF9D, fast2Rate(0xFF9D)},
+    {2, 0xFF08, fast2Rate(0xFF08)}, {2, 0xFE0E, fast2Rate(0xFE0E)}, {2, 0xFC1A, fast2Rate(0xFC1A)},
+    {2, 0xF63E, fast2Rate(0xF63E)}, {2, 0xEC7A, fast2Rate(0xEC7A)}, {2, 0xD8F2, fast2Rate(0xD8F2)},
 };
 constexpr unsigned kSlowTimebaseTableSize = sizeof(kSlowTimebaseTable) / sizeof(kSlowTimebaseTable[0]);
 }  // namespace
@@ -341,7 +359,9 @@ bool Dso5200Control::updateSamplerate(unsigned downsamplerValue, bool fastRate) 
 
     fastRateActive = fastRate;
     downsampler = downsamplerValue;
-    if (downsamplerValue)
+    // MEDIDO 30-nov-2026 con el generador ESP32: con el registro fast=3 (downsampler 0 o 1) el
+    // aparato va a su máximo, 250 MS/s en el modo rápido, no a base/1 = 200 MS/s.
+    if (downsamplerValue > 1)
         samplerateCurrent = base / kBufferDivider / downsamplerValue;
     else
         samplerateCurrent = max / kBufferDivider;
@@ -359,11 +379,9 @@ bool Dso5200Control::updateSamplerate(unsigned downsamplerValue, bool fastRate) 
 
 bool Dso5200Control::applyTimebaseTableEntry(unsigned index, double *windowOut) {
     const TimebaseEntry &entry = kSlowTimebaseTable[index];
-    const unsigned divider = 2u * (0x10000u - entry.slow) + 4u - entry.fast;
-    // Reloj base de 100 MHz (kSingleBase), no 125 MHz (kSingleMax). MEDIDO 21-nov-2026 con la CAL de
-    // 1 kHz: con kSingleMax la frecuencia salía 1250.4 Hz en las 12 entradas de la tabla (razón 1.25
-    // exacta); con 100 MHz las ventanas quedan en valores redondos (10.24 ms, 20.48 ms ... 1.024 s).
-    const double sr = kSingleBase / divider;
+    // Muestreo medido de la tabla (ver kSlowTimebaseTable), no calculado: el registro `fast` es un
+    // selector, no parte del divisor.
+    const double sr = entry.samplerate;
 
     samplerateCommand.setSamplerateFast(entry.fast);
     samplerateCommand.setSamplerateSlow(entry.slow);
@@ -371,15 +389,14 @@ bool Dso5200Control::applyTimebaseTableEntry(unsigned index, double *windowOut) 
 
     if (debugLog) {
         std::cerr << "[dso5200] applyTimebaseTableEntry(index=" << index << "): slow=0x" << std::hex
-                   << entry.slow << " fast=0x" << (int)entry.fast << std::dec << " divider=" << divider
-                   << " sr=" << sr << "\n";
+                   << entry.slow << " fast=0x" << (int)entry.fast << std::dec << " sr=" << sr << "\n";
     }
 
     bulkCommand(samplerateCommand);
     bulkCommand(triggerCommand);
 
     fastRateActive = false;
-    downsampler = divider;
+    downsampler = (unsigned)std::lround(kSingleBase / sr);
     samplerateCurrent = sr;
     if (windowOut) *windowOut = (double)kRecordLengthSingle / sr;
 
@@ -391,28 +408,20 @@ bool Dso5200Control::doSetRecordTime(double duration) {
     if (duration <= 0.0) return false;
 
     unsigned bestIndex = 0;
-    double bestWindow = 0.0, bestError = 1e300;
+    double bestError = 1e300;
     for (unsigned i = 0; i < kSlowTimebaseTableSize; ++i) {
-        const TimebaseEntry &entry = kSlowTimebaseTable[i];
-        const unsigned divider = 2u * (0x10000u - entry.slow) + 4u - entry.fast;
-        const double window = (double)kRecordLengthSingle * divider / kSingleBase;
+        const double window = (double)kRecordLengthSingle / kSlowTimebaseTable[i].samplerate;
         const double error = std::abs(std::log(window / duration));
         if (error < bestError) {
             bestError = error;
             bestIndex = i;
-            bestWindow = window;
         }
     }
 
-    // The table's fastest entry (index 0) tops out around ~246us of real window in normal
-    // (non-fast-rate) mode. Shorter requests on a single active channel can still be served by
-    // fast-rate mode (kMultiBase/kMultiMax, up to 250 MS/s single-channel) - untouched below.
-    if (bestIndex == 0 && duration < bestWindow && usedChannels <= 1) {
-        const double targetSamplerate = (double)kRecordLengthSingle / duration;
-        unsigned downsamplerValue = 0;
-        getBestSamplerate(targetSamplerate, true, false, &downsamplerValue);
-        return updateSamplerate(downsamplerValue, true);
-    }
+    // Con un solo canal activo, la entrada más rápida (125 MS/s, 81,92 µs) se sirve en el modo
+    // rápido: misma ventana, pero 250 MS/s y 20480 muestras (medido el 30-nov-2026, ver
+    // updateSamplerate). El modo rápido con otros divisores no está verificado, así que no se usa.
+    if (bestIndex == 0 && usedChannels <= 1) return updateSamplerate(1, true);
 
     return applyTimebaseTableEntry(bestIndex, nullptr);
 }
